@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Vice Horizon</string>
+    <string name="tagline">OPEN WORLD COASTAL ACTION</string>
+    <string name="btn_play">PLAY</string>
+    <string name="btn_resume">RESUME</string>
+    <string name="btn_restart">RESTART</string>
+    <string name="btn_enter">ENTER</string>
+    <string name="btn_exit">EXIT</string>
+    <string name="btn_nos">NOS</string>
+    <string name="btn_drift">DRIFT</string>
+    <string name="btn_fire">FIRE</string>
+    <string name="btn_jump">JUMP</string>
+    <string name="btn_sprint">RUN</string>
+    <string name="cd_pause">Pause menu</string>
+    <string name="cd_camera">Switch camera view</string>
+    <string name="cd_time_of_day">Switch time of day</string>
+    <string name="cd_radio">Toggle radio audio</string>
+    <string name="cd_banner">Vice Horizon coastal skyline sunset</string>
+    <string name="cd_minimap">City GPS radar minimap</string>
+    <string name="cd_mission_icon">Mission waypoint</string>
+</resources>

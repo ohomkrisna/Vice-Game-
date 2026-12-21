@@ -37,10 +37,14 @@ class GameEngine(
     var playerY = 0.16f
     var playerZ = -4.0f
     var playerVy = 0f
+    var playerVx = 0f
+    var playerVz = 0f
     var playerYaw = 0.65f
     var playerWalkPhase = 0f
     var playerSpeed = 0f
     var playerGrounded = true
+    private var coyoteTimer = 0f
+    private var jumpBufferTimer = 0f
     var playerHealth = 100f
     var playerArmor = 100f
     var playerRecoil = 0f
@@ -195,6 +199,10 @@ class GameEngine(
         playerZ = -4.0f
         playerY = CityWorld.getGroundHeight(playerX, playerZ)
         playerYaw = 0f
+        playerVx = 0f
+        playerVz = 0f
+        playerVy = 0f
+        playerSpeed = 0f
         activeMission = null
         phase = GamePhase.PLAYING
         showBanner("RESPAWNED", "Back on Ocean Drive", 2.4f)
@@ -309,7 +317,13 @@ class GameEngine(
         playerZ = -5.5f
         playerY = CityWorld.getGroundHeight(playerX, playerZ)
         playerYaw = 0.15f
+        playerVx = 0f
+        playerVz = 0f
         playerVy = 0f
+        playerSpeed = 0f
+        playerGrounded = true
+        coyoteTimer = 0f
+        jumpBufferTimer = 0f
         playerHealth = 100f
         playerArmor = 100f
         focusEnergy = 1f
@@ -487,7 +501,12 @@ class GameEngine(
         }
 
         if (abs(dragX) > 0.001f || abs(dragY) > 0.001f) {
-            camOrbitOffset -= dragX * 0.0055f
+            if (activeVehicle != null) {
+                camOrbitOffset -= dragX * 0.0055f
+            } else {
+                camYaw -= dragX * 0.0062f
+                camOrbitOffset = 0f
+            }
             camPitch = (camPitch + dragY * 0.0038f).coerceIn(0.06f, 0.72f)
         } else if (activeVehicle != null && abs(activeVehicle!!.speed) > 2f) {
             camOrbitOffset *= (1f - realDt * 1.4f)
@@ -613,11 +632,12 @@ class GameEngine(
             current.braking = false; current.drifting = false; current.nosActive = false
             activeVehicle = null
         } else {
-            val nearest = findNearestVehicle(5.8f) ?: return
+            val nearest = findNearestVehicle(7.2f) ?: return
             activeVehicle = nearest
             if (nearest.model.isPolice) addWantedHeat(1)
             nearest.isAiTraffic = false; nearest.isPoliceActive = false
             playerX = nearest.x; playerZ = nearest.z; playerY = nearest.y
+            playerVx = 0f; playerVz = 0f; playerSpeed = 0f
             camOrbitOffset = 0f
             audio.playChime()
             showBanner(nearest.model.displayName, if (nearest.model.isPolice) "VPD INTERCEPTOR STOLEN" else "Press NOS or DASH to surge!", 1.8f)
@@ -635,43 +655,87 @@ class GameEngine(
     }
 
     private fun updatePlayerOnFoot(dt: Float, realDt: Float) {
+        if (jumpQueued) {
+            jumpQueued = false
+            jumpBufferTimer = 0.14f
+        } else if (jumpBufferTimer > 0f) {
+            jumpBufferTimer = (jumpBufferTimer - realDt).coerceAtLeast(0f)
+        }
+
         if (dashBurstTimer > 0f) {
             dashBurstTimer -= realDt
-            playerX += dashDirX * 32f * realDt
-            playerZ += dashDirZ * 32f * realDt
-            spawnParticle(playerX, playerY + 1.0f, playerZ, 0f, 0.4f, 0f, 0.35f, 0.22f, 0.96f, 1.0f, 0.22f)
+            playerVx = dashDirX * 34f
+            playerVz = dashDirZ * 34f
+            playerX += playerVx * realDt
+            playerZ += playerVz * realDt
+            playerSpeed = 34f
+            spawnParticle(playerX, playerY + 1.0f, playerZ, 0f, 0.4f, 0f, 0.35f, 0.22f, 0.96f, 1.0f, 0.28f)
         } else {
-            val mag = hypot(joyX, joyY).coerceAtMost(1f)
-            val moveSpeed = if (sprintPressed) 11.2f else 6.2f // agile powerful hero!
-            if (mag > 0.08f) {
+            val rawMag = hypot(joyX, joyY).coerceAtMost(1f)
+            val deadzone = 0.06f
+            if (rawMag > deadzone) {
+                val mag = ((rawMag - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
+                val autoSprint = mag > 0.72f || sprintPressed
+                val targetSpeed = if (autoSprint) 15.8f else (4.8f + mag * 7.8f)
                 val camForwardX = sin(camYaw); val camForwardZ = cos(camYaw)
                 val camRightX = -cos(camYaw); val camRightZ = sin(camYaw)
-                val dirX = camRightX * joyX + camForwardX * (-joyY)
-                val dirZ = camRightZ * joyX + camForwardZ * (-joyY)
-                val targetYaw = atan2(dirX, dirZ)
-                playerYaw = lerpAngle(playerYaw, targetYaw, realDt * 12f)
-                playerSpeed = moveSpeed * mag
-                playerX += sin(targetYaw) * playerSpeed * realDt
-                playerZ += cos(targetYaw) * playerSpeed * realDt
-                playerWalkPhase += realDt * (if (sprintPressed) 15f else 9.5f) * mag
+                val inX = joyX / rawMag
+                val inY = joyY / rawMag
+                val dirX = camRightX * inX + camForwardX * (-inY)
+                val dirZ = camRightZ * inX + camForwardZ * (-inY)
+                val dirLen = hypot(dirX, dirZ).coerceAtLeast(0.001f)
+                val nDirX = dirX / dirLen
+                val nDirZ = dirZ / dirLen
+                val targetYaw = atan2(nDirX, nDirZ)
+
+                // Ultra-responsive frame-rate-independent acceleration & turning!
+                val accelLerp = 1f - kotlin.math.exp(-20f * realDt)
+                playerVx += (nDirX * targetSpeed - playerVx) * accelLerp
+                playerVz += (nDirZ * targetSpeed - playerVz) * accelLerp
+                val turnLerp = 1f - kotlin.math.exp(-19f * realDt)
+                playerYaw = lerpAngle(playerYaw, targetYaw, turnLerp)
             } else {
-                playerSpeed *= (1f - realDt * 10f).coerceAtLeast(0f)
+                val decelLerp = 1f - kotlin.math.exp(-18f * realDt)
+                playerVx -= playerVx * decelLerp
+                playerVz -= playerVz * decelLerp
+                if (abs(playerVx) < 0.08f) playerVx = 0f
+                if (abs(playerVz) < 0.08f) playerVz = 0f
+            }
+            playerX += playerVx * realDt
+            playerZ += playerVz * realDt
+            playerSpeed = hypot(playerVx, playerVz)
+            if (playerSpeed > 0.35f) {
+                playerWalkPhase += realDt * (3.2f + playerSpeed * 0.92f)
             }
         }
 
         val col = CityWorld.resolveCircleBuildingCollision(playerX, playerZ, 0.55f)
+        if (col[2] > 0.5f) {
+            // Smooth wall-sliding along buildings instead of sticking!
+            val vn = playerVx * col[3] + playerVz * col[4]
+            if (vn < 0f) {
+                playerVx -= col[3] * vn
+                playerVz -= col[4] * vn
+            }
+        }
         playerX = col[0]; playerZ = col[1]
 
-        // Super athletic jump!
-        if (jumpQueued && playerGrounded) {
-            playerVy = 9.2f
-            playerGrounded = false
+        // Coyote time + Jump buffering so jumps NEVER feel missed or delayed!
+        if (playerGrounded) {
+            coyoteTimer = 0.13f
+        } else if (coyoteTimer > 0f) {
+            coyoteTimer = (coyoteTimer - realDt).coerceAtLeast(0f)
         }
-        jumpQueued = false
+        if (jumpBufferTimer > 0f && coyoteTimer > 0f) {
+            playerVy = 10.2f
+            playerGrounded = false
+            coyoteTimer = 0f
+            jumpBufferTimer = 0f
+        }
 
         val groundY = CityWorld.getGroundHeight(playerX, playerZ)
-        if (!playerGrounded || playerY > groundY + 0.05f) {
-            playerVy -= 20f * dt
+        if (!playerGrounded || playerY > groundY + 0.06f) {
+            playerVy -= 22f * dt
             playerY += playerVy * dt
             if (playerY <= groundY) {
                 playerY = groundY; playerVy = 0f; playerGrounded = true
@@ -680,7 +744,7 @@ class GameEngine(
             playerY = groundY; playerVy = 0f; playerGrounded = true
         }
 
-        if (playerRecoil > 0f) playerRecoil = (playerRecoil - realDt * 5f).coerceAtLeast(0f)
+        if (playerRecoil > 0f) playerRecoil = (playerRecoil - realDt * 6f).coerceAtLeast(0f)
         if (fireCooldown > 0f) fireCooldown -= realDt
         if (reloadTimer > 0f) {
             reloadTimer -= realDt
@@ -1165,16 +1229,18 @@ class GameEngine(
 
     private fun updateCamera(dt: Float) {
         val veh = activeVehicle
-        val desiredYaw = (if (veh != null) veh.yaw else playerYaw) + camOrbitOffset
-        camYaw = lerpAngle(camYaw, desiredYaw, dt * (if (veh != null) 6.5f else 8.5f))
+        if (veh != null) {
+            val desiredYaw = veh.yaw + camOrbitOffset
+            camYaw = lerpAngle(camYaw, desiredYaw, 1f - kotlin.math.exp(-8.5f * dt))
+        }
 
         val dist: Float; val height: Float; val lookAhead: Float; val lookH: Float
         when (cameraMode) {
             CameraMode.CHASE_FAR -> {
-                dist = if (veh != null) 9.8f + (abs(veh.speed) / 40f) * 2.2f else 6.2f
-                height = if (veh != null) 3.7f else 2.5f
-                lookAhead = if (veh != null) 4.0f else 1.8f
-                lookH = if (veh != null) 1.4f else 1.6f
+                dist = if (veh != null) 9.8f + (abs(veh.speed) / 40f) * 2.2f else (6.0f + (playerSpeed / 16f) * 1.1f)
+                height = if (veh != null) 3.6f else 2.4f
+                lookAhead = if (veh != null) 4.4f else 2.2f
+                lookH = if (veh != null) 1.4f else 1.55f
             }
             CameraMode.CHASE_CLOSE -> {
                 dist = if (veh != null) 6.6f else 4.0f
@@ -1194,12 +1260,18 @@ class GameEngine(
         }
 
         val fx = sin(camYaw); val fz = cos(camYaw)
-        val targetCamX = playerX - fx * dist
-        val targetCamZ = playerZ - fz * dist
+        var targetCamX = playerX - fx * dist
+        var targetCamZ = playerZ - fz * dist
+        // Keep camera cleanly outside buildings (anti-clip)
+        if (cameraMode != CameraMode.AERIAL && cameraMode != CameraMode.HOOD) {
+            val safe = CityWorld.resolveCircleBuildingCollision(targetCamX, targetCamZ, 0.85f)
+            targetCamX = safe[0]
+            targetCamZ = safe[1]
+        }
         val pitchAdd = if (cameraMode == CameraMode.AERIAL || cameraMode == CameraMode.HOOD) 0f else (camPitch - 0.22f) * 6f
-        val targetCamY = (playerY + height + pitchAdd).coerceAtLeast(CityWorld.getGroundHeight(targetCamX, targetCamZ) + 0.8f)
+        val targetCamY = (playerY + height + pitchAdd).coerceAtLeast(CityWorld.getGroundHeight(targetCamX, targetCamZ) + 0.85f)
 
-        val smooth = (dt * 10f).coerceAtMost(1f)
+        val smooth = 1f - kotlin.math.exp(-(if (veh != null) 12f else 14f) * dt)
         camX += (targetCamX - camX) * smooth
         camY += (targetCamY - camY) * smooth
         camZ += (targetCamZ - camZ) * smooth
@@ -1274,7 +1346,7 @@ class GameEngine(
         snapshotTimer = 0f
 
         val veh = activeVehicle
-        val nearVeh = if (veh == null) findNearestVehicle(5.8f)?.model?.displayName else null
+        val nearVeh = if (veh == null) findNearestVehicle(7.2f)?.model?.displayName else null
         val spdMs = if (veh != null) abs(veh.speed) else playerSpeed
         val mph = (spdMs * 2.45f).toInt()
         val gear = (mph / 22 + 1).coerceIn(1, 6)

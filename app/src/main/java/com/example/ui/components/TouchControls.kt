@@ -4,8 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +42,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -70,7 +74,7 @@ fun TouchControlsOverlay(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        // Camera orbit drag layer underneath buttons
+        // Free-orbit camera drag layer behind interactive controls
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -82,7 +86,7 @@ fun TouchControlsOverlay(
                 }
         )
 
-        // LEFT CLUSTER
+        // LEFT CLUSTER: Ergonomic Drive Steering or Zero-Latency Auto-Sprint Joystick
         if (hud.inVehicle) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -92,27 +96,37 @@ fun TouchControlsOverlay(
                     .padding(start = 132.dp, bottom = 14.dp),
             ) {
                 HoldButton(
-                    modifier = Modifier.size(66.dp),
+                    modifier = Modifier.size(74.dp),
                     tag = "btn_steer_left",
                     description = "Steer left",
                     onStateChange = { engine.steerLeft = it },
                 ) { pressed ->
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, tint = if (pressed) ViceObsidian else ViceWhite, modifier = Modifier.size(38.dp))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = null,
+                        tint = if (pressed) ViceObsidian else ViceWhite,
+                        modifier = Modifier.size(42.dp),
+                    )
                 }
                 HoldButton(
-                    modifier = Modifier.size(66.dp),
+                    modifier = Modifier.size(74.dp),
                     tag = "btn_steer_right",
                     description = "Steer right",
                     onStateChange = { engine.steerRight = it },
                 ) { pressed ->
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = if (pressed) ViceObsidian else ViceWhite, modifier = Modifier.size(38.dp))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = if (pressed) ViceObsidian else ViceWhite,
+                        modifier = Modifier.size(42.dp),
+                    )
                 }
             }
         } else {
             VirtualJoystick(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 134.dp, bottom = 12.dp),
+                    .padding(start = 128.dp, bottom = 8.dp),
                 onMove = { x, y ->
                     engine.joyX = x
                     engine.joyY = y
@@ -190,7 +204,7 @@ fun TouchControlsOverlay(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
                     HoldButton(
-                        modifier = Modifier.height(60.dp).width(68.dp),
+                        modifier = Modifier.height(62.dp).width(68.dp),
                         activeColor = ViceGold,
                         tag = "btn_drift",
                         description = "Handbrake drift",
@@ -200,7 +214,7 @@ fun TouchControlsOverlay(
                     }
 
                     HoldButton(
-                        modifier = Modifier.height(68.dp).width(64.dp),
+                        modifier = Modifier.height(70.dp).width(64.dp),
                         activeColor = ViceAqua,
                         tag = "btn_nos",
                         description = "Nitrous boost",
@@ -213,7 +227,7 @@ fun TouchControlsOverlay(
                     }
 
                     HoldButton(
-                        modifier = Modifier.height(74.dp).width(60.dp),
+                        modifier = Modifier.height(76.dp).width(62.dp),
                         activeColor = ViceCoral,
                         tag = "btn_brake",
                         description = "Brake and reverse",
@@ -226,14 +240,14 @@ fun TouchControlsOverlay(
                     }
 
                     HoldButton(
-                        modifier = Modifier.height(98.dp).width(70.dp),
+                        modifier = Modifier.height(102.dp).width(74.dp),
                         activeColor = ViceAqua,
                         tag = "btn_gas",
                         description = "Accelerate gas pedal",
                         onStateChange = { engine.gasPressed = it },
                     ) { pressed ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, tint = if (pressed) ViceObsidian else ViceAqua, modifier = Modifier.size(28.dp))
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = null, tint = if (pressed) ViceObsidian else ViceAqua, modifier = Modifier.size(30.dp))
                             Text("GAS", style = MaterialTheme.typography.labelLarge, color = if (pressed) ViceObsidian else ViceWhite)
                         }
                     }
@@ -289,56 +303,46 @@ fun TouchControlsOverlay(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-                    Surface(
-                        color = if (hud.dashCooldownNorm >= 0.99f) ViceGold else ViceGlass,
-                        shape = CircleShape,
-                        border = BorderStroke(1.5.dp, ViceGold.copy(alpha = 0.8f)),
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clickable { engine.dashQueued = true }
-                            .testTag("btn_dash"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("DASH", style = MaterialTheme.typography.labelSmall, color = if (hud.dashCooldownNorm >= 0.99f) ViceObsidian else ViceGold)
-                        }
+                    HoldButton(
+                        modifier = Modifier.size(56.dp),
+                        activeColor = ViceGold,
+                        tag = "btn_dash",
+                        description = "Power dash surge",
+                        onStateChange = { if (it) engine.dashQueued = true },
+                    ) { pressed ->
+                        val ready = hud.dashCooldownNorm >= 0.99f
+                        Text("DASH", style = MaterialTheme.typography.labelSmall, color = if (pressed || ready) ViceObsidian else ViceGold)
                     }
 
                     HoldButton(
-                        modifier = Modifier.size(54.dp),
+                        modifier = Modifier.size(56.dp),
                         activeColor = ViceGold,
                         tag = "btn_sprint",
-                        description = "Sprint run",
+                        description = "Sprint lock boost",
                         onStateChange = { engine.sprintPressed = it },
                     ) { pressed ->
                         Text("RUN", style = MaterialTheme.typography.labelSmall, color = if (pressed) ViceObsidian else ViceWhite)
                     }
 
-                    Surface(
-                        color = ViceGlass,
-                        shape = CircleShape,
-                        border = BorderStroke(1.5.dp, ViceBorder),
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { engine.jumpQueued = true }
-                            .testTag("btn_jump"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("JUMP", style = MaterialTheme.typography.labelSmall, color = ViceWhite)
-                        }
+                    HoldButton(
+                        modifier = Modifier.size(58.dp),
+                        activeColor = ViceAqua,
+                        tag = "btn_jump",
+                        description = "Jump",
+                        onStateChange = { if (it) engine.jumpQueued = true },
+                    ) { pressed ->
+                        Text("JUMP", style = MaterialTheme.typography.labelSmall, color = if (pressed) ViceObsidian else ViceWhite)
                     }
 
                     HoldButton(
-                        modifier = Modifier.size(72.dp),
+                        modifier = Modifier.size(76.dp),
                         activeColor = ViceCoral,
                         tag = "btn_fire",
                         description = "Fire weapon",
                         onStateChange = { engine.firePressed = it },
                     ) { pressed ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Filled.GpsFixed, contentDescription = null, tint = if (pressed) ViceObsidian else ViceCoral, modifier = Modifier.size(24.dp))
+                            Icon(Icons.Filled.GpsFixed, contentDescription = null, tint = if (pressed) ViceObsidian else ViceCoral, modifier = Modifier.size(26.dp))
                             Text("FIRE", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = if (pressed) ViceObsidian else ViceWhite)
                         }
                     }
@@ -361,20 +365,27 @@ private fun HoldButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(if (pressed) activeColor else ViceGlass)
-            .border(1.5.dp, if (pressed) ViceWhite else ViceBorder, RoundedCornerShape(16.dp))
+            .border(1.5.dp, if (pressed) ViceWhite else ViceBorder, RoundedCornerShape(18.dp))
             .semantics { contentDescription = description }
             .testTag(tag)
             .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val anyDown = event.changes.any { it.pressed }
-                        if (anyDown != pressed) {
-                            pressed = anyDown
-                            onStateChange(anyDown)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    pressed = true
+                    onStateChange(true)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val tracked = event.changes.firstOrNull { it.id == down.id }
+                            if (tracked == null || !tracked.pressed) break
+                            tracked.consume()
                         }
+                    } finally {
+                        pressed = false
+                        onStateChange(false)
                     }
                 }
             },
@@ -383,41 +394,96 @@ private fun HoldButton(
     }
 }
 
+/**
+ * AAA Pro-Level Zero-Latency Virtual Joystick:
+ * - Tracks absolute thumb position from the very first millisecond (NO drag touch-slop lag!)
+ * - Proper density-scaled radius (40.dp) so it feels identical on every phone screen
+ * - Dedicated pointerId lock so multi-touch (shoot/jump/camera while running) NEVER breaks
+ * - Outer glow ring indicates Auto-Sprint zone (> 72% pull)
+ */
 @Composable
 private fun VirtualJoystick(
     modifier: Modifier = Modifier,
     onMove: (x: Float, y: Float) -> Unit,
 ) {
+    val density = LocalDensity.current
+    val baseSizeDp = 128.dp
+    val maxRadiusPx = with(density) { 40.dp.toPx() }
     var knob by remember { mutableStateOf(Offset.Zero) }
-    val maxR = 44f
+    var sprinting by remember { mutableStateOf(false) }
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(106.dp)
+            .size(baseSizeDp)
             .clip(CircleShape)
-            .background(Color(0x66110E22))
-            .border(1.5.dp, Color(0x44FFFFFF), CircleShape)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0x5516122E), Color(0x880B091A))
+                )
+            )
+            .border(
+                width = if (sprinting) 2.5.dp else 1.5.dp,
+                color = if (sprinting) ViceGold else Color(0x55FFFFFF),
+                shape = CircleShape,
+            )
+            .semantics { contentDescription = "Movement joystick" }
             .testTag("virtual_joystick")
             .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragEnd = { knob = Offset.Zero; onMove(0f, 0f) },
-                    onDragCancel = { knob = Offset.Zero; onMove(0f, 0f) },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val next = knob + dragAmount
-                        val d = hypot(next.x, next.y)
-                        knob = if (d > maxR) next * (maxR / d) else next
-                        onMove((knob.x / maxR).coerceIn(-1f, 1f), (knob.y / maxR).coerceIn(-1f, 1f))
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
+
+                    fun applyPos(pos: Offset) {
+                        val delta = pos - center
+                        val dist = hypot(delta.x, delta.y)
+                        val clamped = if (dist > maxRadiusPx && dist > 0.001f) {
+                            delta * (maxRadiusPx / dist)
+                        } else {
+                            delta
+                        }
+                        knob = clamped
+                        val nx = (clamped.x / maxRadiusPx).coerceIn(-1f, 1f)
+                        val ny = (clamped.y / maxRadiusPx).coerceIn(-1f, 1f)
+                        sprinting = hypot(nx, ny) > 0.72f
+                        onMove(nx, ny)
                     }
-                )
+
+                    down.consume()
+                    applyPos(down.position)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            if (change.positionChange() != Offset.Zero) {
+                                change.consume()
+                                applyPos(change.position)
+                            }
+                        }
+                    } finally {
+                        knob = Offset.Zero
+                        sprinting = false
+                        onMove(0f, 0f)
+                    }
+                }
             },
     ) {
+        // Subtle inner guide ring
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .border(1.dp, Color(0x28FFFFFF), CircleShape)
+        )
         Box(
             modifier = Modifier
                 .offset { IntOffset(knob.x.roundToInt(), knob.y.roundToInt()) }
-                .size(44.dp)
+                .size(50.dp)
                 .clip(CircleShape)
-                .background(ViceAqua.copy(alpha = 0.78f))
+                .background(if (sprinting) ViceGold.copy(alpha = 0.90f) else ViceAqua.copy(alpha = 0.85f))
                 .border(2.dp, ViceWhite, CircleShape)
         )
     }

@@ -65,8 +65,8 @@ class GameRenderer(
     private val childMatrix2 = FloatArray(16)
     private val jointMatrix = FloatArray(16)
 
-    // Pre-computed rain streaks
-    private val rainDrops = FloatArray(110 * 3)
+    // Pre-computed rain streaks (52 crisp high-speed streaks for silky FPS)
+    private val rainDrops = FloatArray(52 * 3)
 
     // Uniform handles
     private var wPos = 0; private var wNorm = 0; private var wUv = 0
@@ -84,16 +84,33 @@ class GameRenderer(
 
     private var fPos = 0; private var fMvp = 0; private var fColor = 0
 
+    // Frame culling & state caching
+    private var camFwdX = 0f
+    private var camFwdZ = 1f
+    private var lastBoundTex = -1
+    private var lastUseTex = -1
+    private var lastFov = -1f
+    private var smoothFovBoost = 0f
+
     private var lastFrameNs = System.nanoTime()
     private var aspect = 16f / 9f
 
     init {
         val rnd = Random(314)
-        for (i in 0 until 110) {
-            rainDrops[i * 3] = (rnd.nextFloat() - 0.5f) * 34f
+        for (i in 0 until 52) {
+            rainDrops[i * 3] = (rnd.nextFloat() - 0.5f) * 32f
             rainDrops[i * 3 + 1] = rnd.nextFloat() * 20f
-            rainDrops[i * 3 + 2] = (rnd.nextFloat() - 0.5f) * 34f
+            rainDrops[i * 3 + 2] = (rnd.nextFloat() - 0.5f) * 32f
         }
+    }
+
+    private fun isVisible(x: Float, z: Float, radius: Float, maxDistSq: Float): Boolean {
+        val dx = x - engine.camX
+        val dz = z - engine.camZ
+        val dSq = dx * dx + dz * dz
+        if (dSq > maxDistSq) return false
+        val dot = dx * camFwdX + dz * camFwdZ
+        return dot > -radius - 6f
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -109,8 +126,8 @@ class GameRenderer(
         textures.initAll()
         cubeMesh = MeshBuilder.unitCube()
         groundQuad = MeshBuilder.unitGroundQuad()
-        oceanMesh = MeshBuilder.subdividedOcean(1200f, segs = 36)
-        skyDome = MeshBuilder.skyDome(820f, rings = 12, sectors = 24)
+        oceanMesh = MeshBuilder.subdividedOcean(1200f, segs = 24)
+        skyDome = MeshBuilder.skyDome(820f, rings = 10, sectors = 20)
         wheelMesh = MeshBuilder.wheelMesh()
         rimMesh = MeshBuilder.rimMesh()
         palmTrunk = MeshBuilder.palmTrunkMesh()
@@ -186,9 +203,21 @@ class GameRenderer(
 
         val tod = engine.timeOfDay
         val wx = engine.weather
-        val fovBoost = (if (engine.activeVehicle?.nosActive == true) 10f else 0f) + (if (engine.slowMoActive) -5f else 0f)
-        // zNear = 1.0f drastically boosts depth precision (eliminates road flickering!)
-        Matrix.perspectiveM(projMatrix, 0, 56f + fovBoost, aspect, 1.0f, 1050f)
+        val targetBoost = (if (engine.activeVehicle?.nosActive == true) 10f else 0f) +
+            (if (engine.activeVehicle == null && engine.playerSpeed > 12f) 5.5f else 0f) +
+            (if (engine.slowMoActive) -5f else 0f)
+        smoothFovBoost += (targetBoost - smoothFovBoost) * (dt * 7f).coerceAtMost(1f)
+        val curFov = 56f + smoothFovBoost
+        if (kotlin.math.abs(curFov - lastFov) > 0.05f) {
+            lastFov = curFov
+            Matrix.perspectiveM(projMatrix, 0, curFov, aspect, 1.0f, 1050f)
+        }
+
+        val lx = engine.camLookX - engine.camX
+        val lz = engine.camLookZ - engine.camZ
+        val lLen = hypot(lx, lz).coerceAtLeast(0.001f)
+        camFwdX = lx / lLen
+        camFwdZ = lz / lLen
 
         Matrix.setLookAtM(
             viewMatrix, 0,
@@ -207,6 +236,8 @@ class GameRenderer(
         drawSkyDome(tod, wx)
 
         worldShader.use()
+        lastBoundTex = -1
+        lastUseTex = -1
         val dim = wx.ambientDim
         GLES20.glUniform3f(wCamPos, engine.camX, engine.camY, engine.camZ)
         GLES20.glUniform3f(wSunDir, tod.sunDir[0], tod.sunDir[1], tod.sunDir[2])
@@ -290,10 +321,17 @@ class GameRenderer(
         GLES20.glUniform1f(wRimPower, rimPower)
         GLES20.glUniform1f(wWetReflective, if (wetReflective) 1f else 0f)
         if (texId != 0) {
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
-            GLES20.glUniform1f(wUseTex, 1f)
-        } else {
+            if (lastBoundTex != texId) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+                lastBoundTex = texId
+            }
+            if (lastUseTex != 1) {
+                GLES20.glUniform1f(wUseTex, 1f)
+                lastUseTex = 1
+            }
+        } else if (lastUseTex != 0) {
             GLES20.glUniform1f(wUseTex, 0f)
+            lastUseTex = 0
         }
         bindMesh(mesh, wPos, wNorm, wUv)
         GLES20.glDrawArrays(mesh.mode, 0, mesh.vertexCount)
@@ -730,6 +768,7 @@ class GameRenderer(
         val t = engine.worldTime
         val windBoost = 1.0f + engine.weather.rainIntensity * 1.4f
         for (p in CityWorld.palms) {
+            if (!isVisible(p.x, p.z, 8f, 130f * 130f)) continue
             val sway = sin(t * (1.4f + windBoost * 0.4f) + p.swayPhase) * (2.6f * windBoost)
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, p.x, 0.16f, p.z)
@@ -741,6 +780,7 @@ class GameRenderer(
         }
 
         for (u in CityWorld.umbrellas) {
+            if (!isVisible(u.x, u.z, 4f, 105f * 105f)) continue
             val groundY = CityWorld.getGroundHeight(u.x, u.z)
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, u.x, groundY, u.z)
@@ -752,6 +792,7 @@ class GameRenderer(
 
         val lampGlow = 0.48f + tod.nightFactor * 1.45f + engine.rainWetness * 0.4f
         for (l in CityWorld.lamps) {
+            if (!isVisible(l.x, l.z, 5f, 115f * 115f)) continue
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, l.x, 0.16f, l.z)
             Matrix.rotateM(modelMatrix, 0, Math.toDegrees(l.yaw.toDouble()).toFloat(), 0f, 1f, 0f)
@@ -768,6 +809,7 @@ class GameRenderer(
 
         val cycle = (engine.worldTime % 12f)
         for (sig in CityWorld.signals) {
+            if (!isVisible(sig.x, sig.z, 4f, 105f * 105f)) continue
             val isGreen = if (sig.axisX) cycle > 6f else cycle < 5f
             val isYellow = (cycle in 5f..6f) || (cycle in 11f..12f)
             val sr = if (isGreen) 0.1f else 1.0f
@@ -796,6 +838,9 @@ class GameRenderer(
     private fun drawVehicles(tod: TimeOfDay) {
         val headlightGlow = 0.72f + tod.nightFactor * 1.7f + engine.rainWetness * 0.6f
         for (v in engine.vehicles) {
+            if (!isVisible(v.x, v.z, 6f, 145f * 145f)) continue
+            val dx = v.x - engine.camX; val dz = v.z - engine.camZ
+            val highDetail = (dx * dx + dz * dz) < 62f * 62f
             val m = v.model
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, v.x, v.y, v.z)
@@ -816,17 +861,19 @@ class GameRenderer(
                 drawWorldMesh(cabin, modelMatrix, 0, if (m.isPolice) 0.14f else 0.08f, if (m.isPolice) 0.16f else 0.12f, if (m.isPolice) 0.22f else 0.22f, spec = 1.9f, shininess = 76f, rimPower = 0.54f)
             }
 
-            if (m == VehicleModel.SUNSET_GT) {
+            if (highDetail && m == VehicleModel.SUNSET_GT) {
                 Matrix.translateM(childMatrix, 0, modelMatrix, 0, 0f, 1.02f, -m.length * 0.43f)
                 Matrix.scaleM(childMatrix, 0, m.width * 0.94f, 0.06f, 0.36f)
                 drawWorldMesh(cubeMesh, childMatrix, 0, 0.10f, 0.10f, 0.14f, spec = 1.0f)
             }
 
-            // Sleek Headlights & LED Brake Bar
-            for (side in floatArrayOf(-1f, 1f)) {
-                Matrix.translateM(childMatrix, 0, modelMatrix, 0, side * (m.width * 0.34f), 0.54f, m.length * 0.49f)
-                Matrix.scaleM(childMatrix, 0, 0.36f, 0.14f, 0.08f)
-                drawWorldMesh(cubeMesh, childMatrix, 0, 1.0f, 0.96f, 0.82f, emR = headlightGlow, emG = headlightGlow * 0.96f, emB = headlightGlow * 0.82f)
+            if (highDetail) {
+                for (si in 0..1) {
+                    val side = if (si == 0) -1f else 1f
+                    Matrix.translateM(childMatrix, 0, modelMatrix, 0, side * (m.width * 0.34f), 0.54f, m.length * 0.49f)
+                    Matrix.scaleM(childMatrix, 0, 0.36f, 0.14f, 0.08f)
+                    drawWorldMesh(cubeMesh, childMatrix, 0, 1.0f, 0.96f, 0.82f, emR = headlightGlow, emG = headlightGlow * 0.96f, emB = headlightGlow * 0.82f)
+                }
             }
             val tailGlow = if (v.braking) 2.5f else (0.62f + tod.nightFactor * 0.72f)
             Matrix.translateM(childMatrix, 0, modelMatrix, 0, 0f, 0.62f, -m.length * 0.49f)
@@ -846,21 +893,21 @@ class GameRenderer(
                 drawWorldMesh(cubeMesh, childMatrix, 0, 0.12f, 0.45f, 1f, emR = 0.05f, emG = 0.25f, emB = bBoost)
             }
 
-            // 4 Spinning Rounded Tires sitting cleanly on Y = 0.00f road!
+            // 4 Spinning Rounded Tires sitting cleanly on Y = 0.00f road (zero allocations!)
             val wheelZOff = m.length * 0.31f
             val wheelXOff = m.width * 0.48f
-            val wheelCoords = arrayOf(
-                floatArrayOf(-wheelXOff, wheelZOff, 1f),
-                floatArrayOf(wheelXOff, wheelZOff, 1f),
-                floatArrayOf(-wheelXOff, -wheelZOff, 0f),
-                floatArrayOf(wheelXOff, -wheelZOff, 0f),
-            )
-            for (wc in wheelCoords) {
-                Matrix.translateM(childMatrix, 0, modelMatrix, 0, wc[0], 0.39f, wc[1])
-                if (wc[2] > 0.5f) Matrix.rotateM(childMatrix, 0, Math.toDegrees(-v.steerAngle.toDouble()).toFloat(), 0f, 1f, 0f)
-                Matrix.rotateM(childMatrix, 0, Math.toDegrees(v.wheelSpin.toDouble()).toFloat(), 1f, 0f, 0f)
+            val steerDeg = Math.toDegrees(-v.steerAngle.toDouble()).toFloat()
+            val spinDeg = Math.toDegrees(v.wheelSpin.toDouble()).toFloat()
+            for (wi in 0..3) {
+                val wx = if (wi == 0 || wi == 2) -wheelXOff else wheelXOff
+                val wz = if (wi < 2) wheelZOff else -wheelZOff
+                Matrix.translateM(childMatrix, 0, modelMatrix, 0, wx, 0.39f, wz)
+                if (wi < 2) Matrix.rotateM(childMatrix, 0, steerDeg, 0f, 1f, 0f)
+                Matrix.rotateM(childMatrix, 0, spinDeg, 1f, 0f, 0f)
                 drawWorldMesh(wheelMesh, childMatrix, 0, 0.08f, 0.08f, 0.10f, spec = 0.18f)
-                drawWorldMesh(rimMesh, childMatrix, 0, 0.86f, 0.88f, 0.92f, spec = 1.3f, shininess = 58f)
+                if (highDetail) {
+                    drawWorldMesh(rimMesh, childMatrix, 0, 0.86f, 0.88f, 0.92f, spec = 1.3f, shininess = 58f)
+                }
             }
         }
     }
@@ -870,34 +917,38 @@ class GameRenderer(
             drawSmoothRealisticHuman(
                 x = engine.playerX, y = engine.playerY, z = engine.playerZ,
                 yaw = engine.playerYaw, walkPhase = engine.playerWalkPhase,
-                speedNorm = (engine.playerSpeed / 8.5f).coerceIn(0f, 1.3f),
+                speedNorm = (engine.playerSpeed / 10.5f).coerceIn(0f, 1.5f),
                 shirtR = 0.12f, shirtG = 0.84f, shirtB = 0.86f,
                 pantsR = 0.12f, pantsG = 0.14f, pantsB = 0.22f,
                 skinR = 0.84f, skinG = 0.65f, skinB = 0.50f,
                 hairR = 0.14f, hairG = 0.10f, hairB = 0.07f,
                 hairStyle = 0, hasGlasses = true,
                 isHero = true, holdingGun = true,
+                highDetail = true,
             )
         }
         for (p in engine.pedestrians) {
             if (!p.alive) continue
+            if (!isVisible(p.x, p.z, 3f, 82f * 82f)) continue
+            val dx = p.x - engine.camX; val dz = p.z - engine.camZ
             drawSmoothRealisticHuman(
                 x = p.x, y = p.y, z = p.z,
                 yaw = p.yaw, walkPhase = p.walkPhase,
-                speedNorm = if (p.fleeing) 1.1f else 0.50f,
+                speedNorm = if (p.fleeing) 1.25f else 0.55f,
                 shirtR = p.shirtR, shirtG = p.shirtG, shirtB = p.shirtB,
                 pantsR = p.pantsR, pantsG = p.pantsG, pantsB = p.pantsB,
                 skinR = p.skinR, skinG = p.skinG, skinB = p.skinB,
                 hairR = p.hairR, hairG = p.hairG, hairB = p.hairB,
                 hairStyle = p.hairStyle, hasGlasses = p.hasGlasses,
                 isHero = false, holdingGun = p.isHostile,
+                highDetail = (dx * dx + dz * dz) < 34f * 34f,
             )
         }
     }
 
     /**
-     * Smooth organic articulated human rendering using ellipsoids, tapered cylinders,
-     * conformed hair caps, reflective aviator shades, and weapon properly parented to the forearm!
+     * Smooth organic articulated human rendering with LOD, athletic forward lean when sprinting,
+     * conformed hair caps, reflective aviator shades, and forearm-parented weapon.
      */
     private fun drawSmoothRealisticHuman(
         x: Float, y: Float, z: Float, yaw: Float,
@@ -908,15 +959,22 @@ class GameRenderer(
         hairR: Float, hairG: Float, hairB: Float,
         hairStyle: Int, hasGlasses: Boolean,
         isHero: Boolean, holdingGun: Boolean,
+        highDetail: Boolean,
     ) {
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, x, y, z)
         Matrix.rotateM(modelMatrix, 0, Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
-        val swing = sin(walkPhase) * 32f * speedNorm
+        // Subtle energetic forward lean when jogging/sprinting!
+        val leanDeg = (speedNorm * 8.5f).coerceAtMost(13f)
+        if (leanDeg > 0.5f) {
+            Matrix.rotateM(modelMatrix, 0, leanDeg, 1f, 0f, 0f)
+        }
+        val swing = sin(walkPhase) * 34f * speedNorm.coerceAtMost(1.35f)
         val breathe = sin(engine.worldTime * 2.8f + x * 0.5f) * 0.018f * (1f - speedNorm.coerceIn(0f, 1f))
 
         // 1. Two smooth articulated legs + rounded sneakers (hip at Y=0.86f)
-        for (side in floatArrayOf(-1f, 1f)) {
+        for (si in 0..1) {
+            val side = if (si == 0) -1f else 1f
             val legSwing = if (side < 0f) swing else -swing
             Matrix.translateM(jointMatrix, 0, modelMatrix, 0, side * 0.115f, 0.86f, 0f)
             Matrix.rotateM(jointMatrix, 0, legSwing, 1f, 0f, 0f)
@@ -926,11 +984,13 @@ class GameRenderer(
             Matrix.rotateM(childMatrix, 0, max(0f, -legSwing * 0.62f), 1f, 0f, 0f)
             drawWorldMesh(humanCalfMesh, childMatrix, 0, pantsR * 0.94f, pantsG * 0.94f, pantsB * 0.94f)
 
-            Matrix.translateM(childMatrix2, 0, childMatrix, 0, 0f, -0.42f, 0f)
-            drawWorldMesh(humanShoeMesh, childMatrix2, 0, if (isHero) 0.96f else 0.18f, if (isHero) 0.96f else 0.18f, if (isHero) 0.98f else 0.22f, spec = 0.45f)
+            if (highDetail) {
+                Matrix.translateM(childMatrix2, 0, childMatrix, 0, 0f, -0.42f, 0f)
+                drawWorldMesh(humanShoeMesh, childMatrix2, 0, if (isHero) 0.96f else 0.18f, if (isHero) 0.96f else 0.18f, if (isHero) 0.98f else 0.22f, spec = 0.45f)
+            }
         }
 
-        // 2. Smooth tapered torso / tailored jacket + hip belt (with subtle idle breathing!)
+        // 2. Smooth tapered torso / tailored jacket + glowing hero collar
         Matrix.translateM(childMatrix, 0, modelMatrix, 0, 0f, 1.14f + breathe, 0f)
         drawWorldMesh(
             humanTorsoMesh, childMatrix, 0, shirtR, shirtG, shirtB,
@@ -939,22 +999,21 @@ class GameRenderer(
             emG = if (isHero && engine.slowMoActive) 0.48f else 0f,
             emB = if (isHero && engine.slowMoActive) 0.58f else 0f,
         )
-        // Collar ring for protagonist
         if (isHero) {
             Matrix.translateM(childMatrix, 0, modelMatrix, 0, 0f, 1.43f, 0f)
             Matrix.scaleM(childMatrix, 0, 0.22f, 0.07f, 0.18f)
             drawWorldMesh(sphereMesh, childMatrix, 0, 0.22f, 0.96f, 1.0f, emR = 0.18f, emG = 0.85f, emB = 0.96f)
         }
 
-        // 3. Smooth neck & organic ellipsoid head (zero cube!)
-        Matrix.translateM(childMatrix, 0, modelMatrix, 0, 0f, 1.49f, 0f)
-        Matrix.scaleM(childMatrix, 0, 0.12f, 0.14f, 0.12f)
-        drawWorldMesh(sphereMesh, childMatrix, 0, skinR, skinG, skinB, spec = 0.16f)
-
+        // 3. Smooth neck & organic ellipsoid head
+        if (highDetail) {
+            Matrix.translateM(childMatrix, 0, modelMatrix, 0, 0f, 1.49f, 0f)
+            Matrix.scaleM(childMatrix, 0, 0.12f, 0.14f, 0.12f)
+            drawWorldMesh(sphereMesh, childMatrix, 0, skinR, skinG, skinB, spec = 0.16f)
+        }
         Matrix.translateM(jointMatrix, 0, modelMatrix, 0, 0f, 1.63f, 0f)
         drawWorldMesh(humanHeadMesh, jointMatrix, 0, skinR, skinG, skinB, spec = 0.18f)
 
-        // Conformed organic hairstyle / cap
         val hairMesh = when (hairStyle) {
             1 -> humanHairLong
             2 -> humanHairCap
@@ -968,40 +1027,43 @@ class GameRenderer(
             spec = if (hairStyle == 2) 0.65f else 0.28f,
         )
 
-        // Curved Reflective Aviator Sunglasses resting directly on face bridge!
-        if (hasGlasses) {
+        if (highDetail && hasGlasses) {
             Matrix.translateM(childMatrix, 0, jointMatrix, 0, 0f, 0.03f, 0.118f)
             Matrix.scaleM(childMatrix, 0, 0.20f, 0.062f, 0.055f)
             drawWorldMesh(sphereMesh, childMatrix, 0, 0.08f, 0.12f, 0.20f, spec = 2.0f, shininess = 88f, rimPower = 0.50f)
         }
 
-        // 4. Left smooth articulated arm + forearm + hand
+        // 4. Left arm
         Matrix.translateM(jointMatrix, 0, modelMatrix, 0, -0.245f, 1.35f, 0f)
         Matrix.rotateM(jointMatrix, 0, -swing * 0.85f, 1f, 0f, 0f)
         drawWorldMesh(humanUpperArmMesh, jointMatrix, 0, shirtR, shirtG, shirtB, spec = 0.25f)
-        Matrix.translateM(childMatrix, 0, jointMatrix, 0, 0f, -0.28f, 0f)
-        Matrix.rotateM(childMatrix, 0, -18f, 1f, 0f, 0f)
-        drawWorldMesh(humanForearmMesh, childMatrix, 0, skinR, skinG, skinB, spec = 0.18f)
+        if (highDetail) {
+            Matrix.translateM(childMatrix, 0, jointMatrix, 0, 0f, -0.28f, 0f)
+            Matrix.rotateM(childMatrix, 0, -18f, 1f, 0f, 0f)
+            drawWorldMesh(humanForearmMesh, childMatrix, 0, skinR, skinG, skinB, spec = 0.18f)
+        }
 
-        // 5. Right smooth articulated arm + forearm + properly parented weapon!
+        // 5. Right arm + parented weapon
         Matrix.translateM(jointMatrix, 0, modelMatrix, 0, 0.245f, 1.35f, 0f)
         val upperAngle = if (holdingGun && engine.playerRecoil > 0.05f) -66f - engine.playerRecoil * 12f else if (holdingGun) -52f else swing * 0.85f
         Matrix.rotateM(jointMatrix, 0, upperAngle, 1f, 0f, 0f)
         drawWorldMesh(humanUpperArmMesh, jointMatrix, 0, shirtR, shirtG, shirtB, spec = 0.25f)
-        Matrix.translateM(childMatrix, 0, jointMatrix, 0, 0f, -0.28f, 0f)
-        val foreAngle = if (holdingGun) -36f else -18f
-        Matrix.rotateM(childMatrix, 0, foreAngle, 1f, 0f, 0f)
-        drawWorldMesh(humanForearmMesh, childMatrix, 0, skinR, skinG, skinB, spec = 0.18f)
-        if (holdingGun) {
-            Matrix.translateM(childMatrix2, 0, childMatrix, 0, 0f, -0.24f, 0.06f)
-            Matrix.rotateM(childMatrix2, 0, 88f, 1f, 0f, 0f)
-            val wScale = when {
-                isHero && engine.currentWeapon == WeaponType.SHOTGUN -> 1.45f
-                isHero && engine.currentWeapon == WeaponType.CARBINE -> 1.25f
-                else -> 1.0f
+        if (highDetail || holdingGun) {
+            Matrix.translateM(childMatrix, 0, jointMatrix, 0, 0f, -0.28f, 0f)
+            val foreAngle = if (holdingGun) -36f else -18f
+            Matrix.rotateM(childMatrix, 0, foreAngle, 1f, 0f, 0f)
+            drawWorldMesh(humanForearmMesh, childMatrix, 0, skinR, skinG, skinB, spec = 0.18f)
+            if (holdingGun) {
+                Matrix.translateM(childMatrix2, 0, childMatrix, 0, 0f, -0.24f, 0.06f)
+                Matrix.rotateM(childMatrix2, 0, 88f, 1f, 0f, 0f)
+                val wScale = when {
+                    isHero && engine.currentWeapon == WeaponType.SHOTGUN -> 1.45f
+                    isHero && engine.currentWeapon == WeaponType.CARBINE -> 1.25f
+                    else -> 1.0f
+                }
+                Matrix.scaleM(childMatrix2, 0, 1.0f, 1.0f, wScale)
+                drawWorldMesh(weaponMesh, childMatrix2, 0, 0.14f, 0.16f, 0.20f, spec = 1.2f)
             }
-            Matrix.scaleM(childMatrix2, 0, 1.0f, 1.0f, wScale)
-            drawWorldMesh(weaponMesh, childMatrix2, 0, 0.14f, 0.16f, 0.20f, spec = 1.2f)
         }
     }
 
@@ -1009,16 +1071,18 @@ class GameRenderer(
         val t = engine.worldTime
         for (pk in engine.pickups) {
             if (!pk.active) continue
+            if (!isVisible(pk.x, pk.z, 3f, 100f * 100f)) continue
             val groundY = CityWorld.getGroundHeight(pk.x, pk.z)
             val bob = sin(t * 3.2f + pk.id) * 0.22f + 1.1f
             Matrix.setIdentityM(modelMatrix, 0)
             Matrix.translateM(modelMatrix, 0, pk.x, groundY + bob, pk.z)
             Matrix.rotateM(modelMatrix, 0, (t * 95f) % 360f, 0f, 1f, 0f)
-            val (r, g, b) = when (pk.type) {
-                PickupType.CASH -> Triple(0.18f, 0.95f, 0.45f)
-                PickupType.HEALTH -> Triple(0.98f, 0.24f, 0.32f)
-                PickupType.ARMOR -> Triple(0.20f, 0.85f, 1.0f)
-                PickupType.REPAIR -> Triple(1.0f, 0.80f, 0.18f)
+            val r: Float; val g: Float; val b: Float
+            when (pk.type) {
+                PickupType.CASH -> { r = 0.18f; g = 0.95f; b = 0.45f }
+                PickupType.HEALTH -> { r = 0.98f; g = 0.24f; b = 0.32f }
+                PickupType.ARMOR -> { r = 0.20f; g = 0.85f; b = 1.0f }
+                PickupType.REPAIR -> { r = 1.0f; g = 0.80f; b = 0.18f }
             }
             Matrix.scaleM(modelMatrix, 0, 0.78f, 0.78f, 0.78f)
             drawWorldMesh(sphereMesh, modelMatrix, 0, r, g, b, emR = r * 0.75f, emG = g * 0.75f, emB = b * 0.75f, spec = 1.1f)
@@ -1127,7 +1191,7 @@ class GameRenderer(
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
         GLES20.glDepthMask(false)
-        val count = (110 * intensity).toInt().coerceIn(20, 110)
+        val count = (52 * intensity).toInt().coerceIn(12, 52)
         val fallSpeed = 28f
         val t = engine.worldTime
         val baseCamX = engine.camX; val baseCamZ = engine.camZ; val baseCamY = engine.camY

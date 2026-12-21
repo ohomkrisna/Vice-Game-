@@ -225,36 +225,31 @@ class MeshBuilder {
             addQuad(-0.5f, 0f, 0.5f, 0f, 1f, 0.5f, 0f, 0.5f, 1f, 1f, 0.5f, 0f, -0.5f, 1f, 0f, -0.5f, 0f, -0.5f, 0f, 0f)
         }.build()
 
-        fun smoothSphere(): Mesh = MeshBuilder().apply { addEllipsoid(0f, 0f, 0f, 0.5f, 0.5f, 0.5f, rings = 10, sectors = 14) }.build()
+        fun smoothSphere(): Mesh = MeshBuilder().apply { addEllipsoid(0f, 0f, 0f, 0.5f, 0.5f, 0.5f, rings = 7, sectors = 10) }.build()
 
-        // Smooth realistic human body parts (ZERO Minecraft cubes!)
+        // Smooth realistic human body parts (ZERO Minecraft cubes, optimized for 60 FPS!)
         fun humanHead(): Mesh = MeshBuilder().apply {
-            addEllipsoid(0f, 0.02f, 0f, 0.125f, 0.155f, 0.135f, rings = 12, sectors = 16)
-            // Subtle jaw / nose ridge
-            addEllipsoid(0f, -0.02f, 0.12f, 0.028f, 0.036f, 0.032f, rings = 6, sectors = 8)
-            // Ears
-            addEllipsoid(-0.126f, 0.0f, -0.01f, 0.022f, 0.036f, 0.024f, rings = 6, sectors = 8)
-            addEllipsoid(0.126f, 0.0f, -0.01f, 0.022f, 0.036f, 0.024f, rings = 6, sectors = 8)
+            addEllipsoid(0f, 0.02f, 0f, 0.125f, 0.155f, 0.135f, rings = 8, sectors = 12)
+            addEllipsoid(0f, -0.02f, 0.12f, 0.028f, 0.036f, 0.032f, rings = 5, sectors = 6)
+            addEllipsoid(-0.126f, 0.0f, -0.01f, 0.022f, 0.036f, 0.024f, rings = 4, sectors = 6)
+            addEllipsoid(0.126f, 0.0f, -0.01f, 0.022f, 0.036f, 0.024f, rings = 4, sectors = 6)
         }.build()
 
         fun humanTorso(): Mesh = MeshBuilder().apply {
-            // Broad athletic shoulders tapering cleanly to waist/hips!
-            addSmoothCylinderY(0f, -0.26f, 0.28f, 0f, rBottom = 0.17f, rTop = 0.23f, segs = 14, scaleZ = 0.62f)
-            // Rounded shoulder deltoids
-            addEllipsoid(-0.22f, 0.22f, 0f, 0.088f, 0.088f, 0.085f, rings = 8, sectors = 10)
-            addEllipsoid(0.22f, 0.22f, 0f, 0.088f, 0.088f, 0.085f, rings = 8, sectors = 10)
-            // Smooth chest rounding
-            addEllipsoid(0f, 0.12f, 0.04f, 0.20f, 0.14f, 0.12f, rings = 8, sectors = 12)
+            addSmoothCylinderY(0f, -0.26f, 0.28f, 0f, rBottom = 0.17f, rTop = 0.23f, segs = 10, scaleZ = 0.62f)
+            addEllipsoid(-0.22f, 0.22f, 0f, 0.088f, 0.088f, 0.085f, rings = 5, sectors = 8)
+            addEllipsoid(0.22f, 0.22f, 0f, 0.088f, 0.088f, 0.085f, rings = 5, sectors = 8)
+            addEllipsoid(0f, 0.12f, 0.04f, 0.20f, 0.14f, 0.12f, rings = 6, sectors = 9)
         }.build()
 
         fun humanLimb(length: Float, rTop: Float, rBottom: Float): Mesh = MeshBuilder().apply {
-            addSmoothCylinderY(0f, -length, 0f, 0f, rBottom = rBottom, rTop = rTop, segs = 12)
-            addEllipsoid(0f, 0f, 0f, rTop * 1.04f, rTop * 1.04f, rTop * 1.04f, rings = 6, sectors = 10)
-            addEllipsoid(0f, -length, 0f, rBottom * 1.04f, rBottom * 1.04f, rBottom * 1.04f, rings = 6, sectors = 10)
+            addSmoothCylinderY(0f, -length, 0f, 0f, rBottom = rBottom, rTop = rTop, segs = 8)
+            addEllipsoid(0f, 0f, 0f, rTop * 1.04f, rTop * 1.04f, rTop * 1.04f, rings = 4, sectors = 7)
+            addEllipsoid(0f, -length, 0f, rBottom * 1.04f, rBottom * 1.04f, rBottom * 1.04f, rings = 4, sectors = 7)
         }.build()
 
         fun humanShoe(): Mesh = MeshBuilder().apply {
-            addEllipsoid(0f, 0.04f, 0.06f, 0.068f, 0.056f, 0.145f, rings = 8, sectors = 10)
+            addEllipsoid(0f, 0.04f, 0.06f, 0.068f, 0.056f, 0.145f, rings = 5, sectors = 8)
         }.build()
 
         fun humanHairCap(style: Int): Mesh = MeshBuilder().apply {
@@ -282,7 +277,7 @@ class MeshBuilder {
         }.build()
 
         fun ferrisRimMesh(radius: Float): Mesh = MeshBuilder().apply {
-            addTorusX(radius, 0.55f, majorSegs = 36, minorSegs = 10)
+            addTorusX(radius, 0.55f, majorSegs = 28, minorSegs = 8)
         }.build()
 
         fun yachtHullMesh(): Mesh = MeshBuilder().apply {
@@ -291,7 +286,7 @@ class MeshBuilder {
             addTrapezoidZ(4.5f, 6.4f, -0.4f, 2.0f, 11.8f, 0.6f, 0.2f, 2.4f)
         }.build()
 
-        fun subdividedOcean(size: Float, segs: Int = 38): Mesh {
+        fun subdividedOcean(size: Float, segs: Int = 24): Mesh {
             val b = MeshBuilder()
             val step = size / segs
             val half = size * 0.5f

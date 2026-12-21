@@ -45,7 +45,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             while (isActive) {
                 _hudState.value = engine.snapshot
-                delay(50L)
+                delay(33L)
             }
         }
     }
